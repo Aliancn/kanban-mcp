@@ -6,6 +6,7 @@ import relativeTime from "dayjs/plugin/relativeTime";
 import {
   KanbanDB,
   ColumnWithTasks,
+  TaskWithReminder,
   createDBInstance,
   ColumnCapacityFullError,
 } from "@kanban-mcp/db";
@@ -58,13 +59,14 @@ mcpServer.tool(
 
 mcpServer.tool(
   "add-task-to-board",
-  "Add a new task to the landing column (to-do) of a kanban board. Provide a title and content for the task. The content is a markdown string that should include a short description of what needs to be done, why it needs to be done, as well as acceptance criteria.",
+  "Add a new task to the landing column (to-do) of a kanban board. Provide a title and content for the task. The content is a markdown string that should include a short description of what needs to be done, why it needs to be done, as well as acceptance criteria. Optionally provide reminder_time as an ISO 8601 string (e.g. 2026-08-15T09:00:00.000Z) to set a reminder.",
   {
     boardId: z.string(),
     title: z.string(),
     content: z.string(),
+    reminder_time: z.string().optional(),
   },
-  async ({ boardId, title, content }) => {
+  async ({ boardId, title, content, reminder_time }) => {
     const board = kanbanDB.getBoardById(boardId);
 
     if (!board) {
@@ -109,7 +111,7 @@ mcpServer.tool(
     let task;
 
     try {
-      task = kanbanDB.addTaskToColumn(board.landing_column_id, title, content);
+      task = kanbanDB.addTaskToColumn(board.landing_column_id, title, content, reminder_time);
     } catch (error) {
       if (error instanceof ColumnCapacityFullError) {
         return {
@@ -138,7 +140,7 @@ mcpServer.tool(
       content: [
         {
           type: "text",
-          text: `Added task "${title}" to "${column.name}" column in board "${board.name}":\n\n${content}`,
+          text: `Added task "${title}" to "${column.name}" column in board "${board.name}":\n\n${content}${reminder_time ? `\n\nReminder: ${reminder_time} (${dayjs(reminder_time).fromNow()})` : ""}`,
         },
       ],
       taskInfo: {
@@ -149,6 +151,7 @@ mcpServer.tool(
         position: task.position,
         createdAt: task.created_at,
         updatedAt: task.updated_at,
+        reminderTime: task.reminder_time ?? null,
       },
     };
   }
@@ -259,6 +262,45 @@ mcpServer.tool(
 );
 
 mcpServer.tool(
+  "set-task-reminder",
+  "Set or clear a reminder time on a task. Pass reminderTime as an ISO 8601 string (e.g. 2026-08-15T09:00:00.000Z) to set a reminder, or null to clear it. Reminders survive task moves between columns.",
+  {
+    taskId: z.string(),
+    reminderTime: z.string().nullable(),
+  },
+  async ({ taskId, reminderTime }) => {
+    const task = kanbanDB.getTaskById(taskId);
+
+    if (!task) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error: Could not find task with ID: ${taskId}`,
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    const updated = kanbanDB.setTaskReminder(taskId, reminderTime);
+
+    const text = reminderTime
+      ? `Set reminder for task "${updated?.title}" to ${reminderTime} (${dayjs(reminderTime).fromNow()})`
+      : `Cleared reminder for task "${updated?.title}"`;
+
+    return {
+      content: [
+        {
+          type: "text",
+          text,
+        },
+      ],
+    };
+  }
+);
+
+mcpServer.tool(
   "delete-task",
   "Delete a task from a kanban board.",
   {
@@ -326,6 +368,7 @@ mcpServer.tool(
                 createdAt: string;
                 updatedAt: string;
                 updateReason?: string;
+                reminderTime?: string | null;
               }) => {
                 let taskInfo = `- ${task.title} (ID: ${task.id}, Position: ${
                   task.position
@@ -335,6 +378,10 @@ mcpServer.tool(
 
                 if (task.updateReason) {
                   taskInfo += `, Update reason: ${task.updateReason}`;
+                }
+
+                if (task.reminderTime) {
+                  taskInfo += `, ⏰ ${dayjs(task.reminderTime).fromNow()}`;
                 }
 
                 return taskInfo + ")";
@@ -396,6 +443,11 @@ mcpServer.tool(
       responseText += `\n\nUpdate reason: ${task.update_reason}`;
     }
 
+    if (task.reminder_time) {
+      const overdue = task.reminder_time < new Date().toISOString();
+      responseText += `\n\nReminder: ${task.reminder_time} (${overdue ? "OVERDUE" : "upcoming"}, ${dayjs(task.reminder_time).fromNow()})`;
+    }
+
     return {
       content: [
         {
@@ -444,6 +496,43 @@ mcpServer.tool(
         {
           type: "text",
           text: `Retrieved ${boards.length} boards:\n\n${boardListString}`,
+        },
+      ],
+    };
+  }
+);
+
+mcpServer.tool(
+  "list-reminders",
+  "List all tasks across all boards that have a reminder time set, sorted by reminder time ascending (earliest first). Each entry shows the board, column, task title, task ID, reminder time, whether it is overdue, and a relative time.",
+  {},
+  async () => {
+    const reminders: TaskWithReminder[] = kanbanDB.getTasksWithReminders();
+
+    if (reminders.length === 0) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `No reminders set.`,
+          },
+        ],
+      };
+    }
+
+    const now = new Date().toISOString();
+    const listString = reminders
+      .map((r) => {
+        const overdue = r.reminder_time < now ? "OVERDUE" : "upcoming";
+        return `- [${r.board_name} > ${r.column_name}] ${r.title} (ID: ${r.id}) — Reminder: ${r.reminder_time} (${overdue}, ${dayjs(r.reminder_time).fromNow()})`;
+      })
+      .join("\n");
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Retrieved ${reminders.length} task${reminders.length === 1 ? "" : "s"} with reminders:\n\n${listString}`,
         },
       ],
     };

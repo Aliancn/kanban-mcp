@@ -1,4 +1,4 @@
-import { Board, ColumnWithTasks, Task } from '../types';
+import { Board, ColumnWithTasks, Task, ReminderItem } from '../types';
 
 const API_BASE_URL = '/api';
 
@@ -53,22 +53,59 @@ export async function moveTask(taskId: string, targetColumnId: string, reason?: 
   return response.json();
 }
 
-export async function updateTask(taskId: string, content: string): Promise<{
+export async function updateTask(taskId: string, content: string, reminderTime?: string | null): Promise<{
   success: boolean;
   message: string;
   task: Task;
 }> {
+  // Only include the reminder_time key when the caller explicitly passes a value
+  // (string to set, null to clear). Omit the key entirely when undefined so the
+  // server preserves the existing reminder.
+  const body: { content: string; reminder_time?: string | null } = { content };
+  if (reminderTime !== undefined) {
+    body.reminder_time = reminderTime;
+  }
+
   const response = await fetch(`${API_BASE_URL}/tasks/${taskId}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify(body),
   });
 
   if (!response.ok) {
     const errorData = await response.json();
     throw new Error(errorData.error || `Failed to update task with ID ${taskId}`);
+  }
+
+  return response.json();
+}
+
+export async function getReminders(): Promise<ReminderItem[]> {
+  const response = await fetch(`${API_BASE_URL}/tasks/reminders`);
+  if (!response.ok) {
+    throw new Error('Failed to fetch reminders');
+  }
+  return response.json();
+}
+
+export async function setTaskReminder(taskId: string, reminderTime: string | null): Promise<{
+  success: boolean;
+  message: string;
+  task: Task;
+}> {
+  const response = await fetch(`${API_BASE_URL}/tasks/${taskId}/reminder`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ reminderTime }),
+  });
+
+  if (!response.ok) {
+    const errorData = await response.json();
+    throw new Error(errorData.error || `Failed to set reminder for task with ID ${taskId}`);
   }
 
   return response.json();

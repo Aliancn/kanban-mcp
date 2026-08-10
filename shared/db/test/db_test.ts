@@ -443,4 +443,137 @@ describe("KanbanDB", () => {
       expect(changes).toBe(0);
     });
   });
+
+  describe("reminder_time", () => {
+    const FUTURE = "2099-01-01T09:00:00.000Z";
+    const PAST = "2000-01-01T09:00:00.000Z";
+
+    // Helper: create a board + return the landing column id
+    const makeColumn = (): string => {
+      const { boardId } = kanbanDb.createBoard("Board", "Goal", [
+        { name: "To Do", position: 0, wipLimit: 5 },
+      ], 0);
+      return kanbanDb.getColumnsForBoard(boardId)[0].id;
+    };
+
+    it("addTaskToColumn stores a reminder_time when provided", () => {
+      const columnId = makeColumn();
+      const task = kanbanDb.addTaskToColumn(columnId, "T", "C", FUTURE);
+      expect(task.reminder_time).toBe(FUTURE);
+
+      const retrieved = kanbanDb.getTaskById(task.id);
+      expect(retrieved?.reminder_time).toBe(FUTURE);
+    });
+
+    it("addTaskToColumn defaults reminder_time to null when omitted", () => {
+      const columnId = makeColumn();
+      const task = kanbanDb.addTaskToColumn(columnId, "T", "C");
+      expect(task.reminder_time).toBeNull();
+
+      const retrieved = kanbanDb.getTaskById(task.id);
+      expect(retrieved?.reminder_time).toBeNull();
+    });
+
+    it("TaskSummary exposes reminderTime", () => {
+      const columnId = makeColumn();
+      kanbanDb.addTaskToColumn(columnId, "T", "C", FUTURE);
+      const tasks = kanbanDb.getTasksForColumn(columnId);
+      expect(tasks.length).toBe(1);
+      expect(tasks[0].reminderTime).toBe(FUTURE);
+    });
+
+    it("updateTask sets a reminder_time", () => {
+      const columnId = makeColumn();
+      const task = kanbanDb.addTaskToColumn(columnId, "T", "C");
+      const updated = kanbanDb.updateTask(task.id, "C2", FUTURE);
+      expect(updated?.reminder_time).toBe(FUTURE);
+      expect(kanbanDb.getTaskById(task.id)?.reminder_time).toBe(FUTURE);
+    });
+
+    it("updateTask clears a reminder_time with null", () => {
+      const columnId = makeColumn();
+      const task = kanbanDb.addTaskToColumn(columnId, "T", "C", FUTURE);
+      const updated = kanbanDb.updateTask(task.id, "C2", null);
+      expect(updated?.reminder_time).toBeNull();
+      expect(kanbanDb.getTaskById(task.id)?.reminder_time).toBeNull();
+    });
+
+    it("updateTask preserves an existing reminder when reminderTime is undefined", () => {
+      const columnId = makeColumn();
+      const task = kanbanDb.addTaskToColumn(columnId, "T", "C", FUTURE);
+      const updated = kanbanDb.updateTask(task.id, "C2");
+      expect(updated?.reminder_time).toBe(FUTURE);
+      expect(kanbanDb.getTaskById(task.id)?.reminder_time).toBe(FUTURE);
+    });
+
+    it("updateTask returns undefined for a nonexistent task", () => {
+      expect(kanbanDb.updateTask("nope", "C", FUTURE)).toBeUndefined();
+    });
+
+    it("setTaskReminder sets and clears a reminder", () => {
+      const columnId = makeColumn();
+      const task = kanbanDb.addTaskToColumn(columnId, "T", "C");
+
+      const set = kanbanDb.setTaskReminder(task.id, FUTURE);
+      expect(set?.reminder_time).toBe(FUTURE);
+      expect(kanbanDb.getTaskById(task.id)?.reminder_time).toBe(FUTURE);
+
+      const cleared = kanbanDb.setTaskReminder(task.id, null);
+      expect(cleared?.reminder_time).toBeNull();
+      expect(kanbanDb.getTaskById(task.id)?.reminder_time).toBeNull();
+    });
+
+    it("setTaskReminder returns undefined for a nonexistent task", () => {
+      expect(kanbanDb.setTaskReminder("nope", FUTURE)).toBeUndefined();
+    });
+
+    it("moveTask preserves reminder_time", () => {
+      const { boardId } = kanbanDb.createBoard("B", "G", [
+        { name: "To Do", position: 0, wipLimit: 5 },
+        { name: "In Progress", position: 1, wipLimit: 5 },
+      ], 0);
+      const cols = kanbanDb.getColumnsForBoard(boardId);
+      const todo = cols[0].id;
+      const inProg = cols[1].id;
+
+      const task = kanbanDb.addTaskToColumn(todo, "T", "C", FUTURE);
+      kanbanDb.moveTask(task.id, inProg, "started");
+
+      const moved = kanbanDb.getTaskById(task.id);
+      expect(moved?.column_id).toBe(inProg);
+      expect(moved?.reminder_time).toBe(FUTURE);
+    });
+
+    it("getTasksWithReminders returns only reminded tasks, enriched + sorted ascending", () => {
+      // board A with a future-reminded task and a no-reminder task
+      const a = kanbanDb.createBoard("BoardA", "GA", [
+        { name: "To Do", position: 0, wipLimit: 5 },
+      ], 0);
+      const aCol = kanbanDb.getColumnsForBoard(a.boardId)[0].id;
+      kanbanDb.addTaskToColumn(aCol, "no-reminder", "c");
+      kanbanDb.addTaskToColumn(aCol, "future", "c", FUTURE);
+
+      // board B with a past-reminded task (should sort first)
+      const b = kanbanDb.createBoard("BoardB", "GB", [
+        { name: "To Do", position: 0, wipLimit: 5 },
+      ], 0);
+      const bCol = kanbanDb.getColumnsForBoard(b.boardId)[0].id;
+      kanbanDb.addTaskToColumn(bCol, "past", "c", PAST);
+
+      const reminders = kanbanDb.getTasksWithReminders();
+      expect(reminders.length).toBe(2);
+
+      // ascending by reminder_time: PAST before FUTURE
+      expect(reminders[0].reminder_time).toBe(PAST);
+      expect(reminders[1].reminder_time).toBe(FUTURE);
+
+      // enriched with board/column context
+      expect(reminders[0].title).toBe("past");
+      expect(reminders[0].board_name).toBe("BoardB");
+      expect(reminders[0].column_name).toBe("To Do");
+      expect(reminders[0].board_id).toBe(b.boardId);
+      expect(reminders[1].title).toBe("future");
+      expect(reminders[1].board_name).toBe("BoardA");
+    });
+  });
 });

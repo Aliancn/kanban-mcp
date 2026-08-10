@@ -14,6 +14,7 @@ export interface TaskSummary {
   createdAt: string;
   updatedAt: string;
   updateReason?: string;
+  reminderTime?: string | null;
 }
 
 export interface ColumnWithTasks {
@@ -34,4 +35,20 @@ export interface Task {
   created_at: string;
   updated_at: string;
   update_reason?: string;
+  reminder_time?: string | null;
+}
+
+export interface ReminderItem {
+  id: string;
+  column_id: string;
+  title: string;
+  content: string;
+  position: number;
+  created_at: string;
+  updated_at: string;
+  update_reason?: string;
+  reminder_time: string;
+  board_id: string;
+  board_name: string;
+  column_name: string;
 }

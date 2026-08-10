@@ -24,6 +24,7 @@ export default function TaskDetail({
 }: TaskDetailProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [editContent, setEditContent] = useState('');
+  const [editReminder, setEditReminder] = useState('');
   const queryClient = useQueryClient();
 
   const { data: task, isLoading, error } = useQuery({
@@ -36,15 +37,24 @@ export default function TaskDetail({
   useEffect(() => {
     if (task) {
       setEditContent(task.content);
+      // Convert ISO reminder to the datetime-local format (yyyy-MM-ddThh:mm) for the input
+      if (task.reminder_time) {
+        const d = new Date(task.reminder_time);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        setEditReminder(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`);
+      } else {
+        setEditReminder('');
+      }
     }
   }, [task]);
 
   const updateTaskMutation = useMutation({
-    mutationFn: ({ taskId, content }: { taskId: string; content: string }) => 
-      updateTask(taskId, content),
+    mutationFn: ({ taskId, content, reminderTime }: { taskId: string; content: string; reminderTime?: string | null }) =>
+      updateTask(taskId, content, reminderTime),
     onSuccess: () => {
       // Invalidate and refetch the task query to update the UI
       queryClient.invalidateQueries({ queryKey: ['task', taskId] as const });
+      queryClient.invalidateQueries({ queryKey: ['reminders'] });
       setIsEditing(false);
     }
   });
@@ -55,13 +65,18 @@ export default function TaskDetail({
 
   const handleSaveClick = () => {
     if (taskId) {
-      updateTaskMutation.mutate({ taskId, content: editContent });
+      // empty input => clear (null); otherwise convert local-naive to ISO
+      const reminderIso = editReminder ? new Date(editReminder).toISOString() : null;
+      updateTaskMutation.mutate({ taskId, content: editContent, reminderTime: reminderIso });
     }
   };
 
   const handleCancelClick = () => {
     if (task) {
       setEditContent(task.content);
+      setEditReminder(task.reminder_time
+        ? new Date(task.reminder_time).toISOString().slice(0, 16)
+        : '');
     }
     setIsEditing(false);
   };
@@ -149,6 +164,27 @@ export default function TaskDetail({
                     <div className="space-y-6 flex flex-col gap-4">
                       {isEditing ? (
                         <div className="flex flex-col gap-4">
+                          <div>
+                            <label htmlFor="task-reminder" className="block text-sm font-medium text-gray-700 mb-1">
+                              Reminder
+                            </label>
+                            <input
+                              id="task-reminder"
+                              type="datetime-local"
+                              value={editReminder}
+                              onChange={(e) => setEditReminder(e.target.value)}
+                              className="w-full p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm"
+                            />
+                            {editReminder && (
+                              <button
+                                type="button"
+                                onClick={() => setEditReminder('')}
+                                className="mt-1 text-xs text-red-600 hover:text-red-900"
+                              >
+                                Clear reminder
+                              </button>
+                            )}
+                          </div>
                           <textarea
                             value={editContent}
                             onChange={(e) => setEditContent(e.target.value)}
@@ -202,6 +238,15 @@ export default function TaskDetail({
                             <dt className="text-gray-500">Updated</dt>
                             <dd className="text-gray-900">{new Date(task.updated_at).toLocaleString()}</dd>
                           </div>
+                          {task.reminder_time && (
+                            <div className="flex justify-between py-3 text-sm">
+                              <dt className="text-gray-500">Reminder</dt>
+                              <dd className={new Date(task.reminder_time).getTime() < Date.now() ? 'text-red-700 font-medium' : 'text-gray-900'}>
+                                {new Date(task.reminder_time).toLocaleString()}
+                                {new Date(task.reminder_time).getTime() < Date.now() && ' (overdue)'}
+                              </dd>
+                            </div>
+                          )}
                           {task.update_reason && (
                             <div className="flex flex-col justify-between py-3 text-sm">
                               <dt className="text-gray-500">Update Reason</dt>

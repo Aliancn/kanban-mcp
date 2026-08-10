@@ -42,6 +42,7 @@ export interface Task {
   created_at: string;
   updated_at: string;
   update_reason?: string;
+  reminder_time?: string | null;
 }
 
 export interface TaskSummary {
@@ -51,6 +52,22 @@ export interface TaskSummary {
   createdAt: string;
   updatedAt: string;
   updateReason?: string;
+  reminderTime?: string | null;
+}
+
+export interface TaskWithReminder {
+  id: string;
+  column_id: string;
+  title: string;
+  content: string;
+  position: number;
+  created_at: string;
+  updated_at: string;
+  update_reason?: string;
+  reminder_time: string;
+  board_id: string;
+  board_name: string;
+  column_name: string;
 }
 
 export interface ColumnWithTasks {
@@ -170,8 +187,8 @@ export class KanbanDB {
 
   public getTaskById(taskId: string): Task | undefined {
     const findTaskStmt = this.db.prepare<[string], Task>(`
-      SELECT id, column_id, title, content, position, created_at, updated_at, update_reason
-      FROM tasks 
+      SELECT id, column_id, title, content, position, created_at, updated_at, update_reason, reminder_time
+      FROM tasks
       WHERE id = ?
     `);
 
@@ -191,7 +208,8 @@ export class KanbanDB {
   public addTaskToColumn(
     columnId: string,
     title: string,
-    content: string
+    content: string,
+    reminderTime?: string
   ): Task {
     // Get the column
     const column = this.getColumnById(columnId);
@@ -210,15 +228,16 @@ export class KanbanDB {
     const now = new Date().toISOString();
     const taskId = this.generateUUID();
     const position = taskCount;
+    const reminderValue = reminderTime ?? null;
 
     const insertTaskStmt = this.db.prepare<
-      [string, string, string, string, number, string, string]
+      [string, string, string, string, number, string, string, string | null]
     >(`
-      INSERT INTO tasks (id, column_id, title, content, position, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO tasks (id, column_id, title, content, position, created_at, updated_at, reminder_time)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    insertTaskStmt.run(taskId, columnId, title, content, position, now, now);
+    insertTaskStmt.run(taskId, columnId, title, content, position, now, now, reminderValue);
 
     return {
       id: taskId,
@@ -228,6 +247,7 @@ export class KanbanDB {
       position,
       created_at: now,
       updated_at: now,
+      reminder_time: reminderValue,
     };
   }
 
@@ -279,9 +299,10 @@ export class KanbanDB {
         created_at: string;
         updated_at: string;
         update_reason?: string;
+        reminder_time?: string | null;
       }
     >(`
-      SELECT id, title, position, created_at, updated_at, update_reason
+      SELECT id, title, position, created_at, updated_at, update_reason, reminder_time
       FROM tasks
       WHERE column_id = ?
       ORDER BY position ASC
@@ -296,6 +317,7 @@ export class KanbanDB {
       createdAt: task.created_at,
       updatedAt: task.updated_at,
       updateReason: task.update_reason,
+      reminderTime: task.reminder_time,
     }));
   }
 
@@ -337,7 +359,26 @@ export class KanbanDB {
     return findBoardsStmt.all();
   }
 
-  public updateTask(taskId: string, content: string): Task | undefined {
+  public getTasksWithReminders(): TaskWithReminder[] {
+    const stmt = this.db.prepare<[], TaskWithReminder>(`
+      SELECT t.id, t.column_id, t.title, t.content, t.position,
+             t.created_at, t.updated_at, t.update_reason, t.reminder_time,
+             c.board_id, c.name AS column_name, b.name AS board_name
+      FROM tasks t
+      JOIN columns c ON t.column_id = c.id
+      JOIN boards b ON c.board_id = b.id
+      WHERE t.reminder_time IS NOT NULL
+      ORDER BY t.reminder_time ASC
+    `);
+
+    return stmt.all();
+  }
+
+  public updateTask(
+    taskId: string,
+    content: string,
+    reminderTime?: string | null
+  ): Task | undefined {
     // Get the task
     const task = this.getTaskById(taskId);
     if (!task) {
@@ -345,20 +386,50 @@ export class KanbanDB {
     }
 
     const now = new Date().toISOString();
+    // undefined => preserve existing value; string => set; null => clear
+    const effectiveReminder =
+      reminderTime !== undefined ? reminderTime : (task.reminder_time ?? null);
 
-    const updateTaskStmt = this.db.prepare<[string, string, string]>(`
+    const updateTaskStmt = this.db.prepare<[string, string, string | null, string]>(`
       UPDATE tasks
-      SET content = ?, updated_at = ?
+      SET content = ?, updated_at = ?, reminder_time = ?
       WHERE id = ?
     `);
 
-    updateTaskStmt.run(content, now, taskId);
+    updateTaskStmt.run(content, now, effectiveReminder, taskId);
 
     // Return the updated task
     return {
       ...task,
       content,
-      updated_at: now
+      updated_at: now,
+      reminder_time: effectiveReminder,
+    };
+  }
+
+  public setTaskReminder(
+    taskId: string,
+    reminderTime: string | null
+  ): Task | undefined {
+    const task = this.getTaskById(taskId);
+    if (!task) {
+      return undefined;
+    }
+
+    const now = new Date().toISOString();
+
+    const updateReminderStmt = this.db.prepare<[string | null, string, string]>(`
+      UPDATE tasks
+      SET reminder_time = ?, updated_at = ?
+      WHERE id = ?
+    `);
+
+    updateReminderStmt.run(reminderTime, now, taskId);
+
+    return {
+      ...task,
+      reminder_time: reminderTime,
+      updated_at: now,
     };
   }
 
@@ -445,9 +516,19 @@ export class KanbanDB {
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         update_reason TEXT,
         metadata TEXT,
+        reminder_time TEXT,
         FOREIGN KEY (column_id) REFERENCES columns(id)
       );
     `);
+
+    // Migration: add reminder_time column to existing databases created before this column existed.
+    // CREATE TABLE IF NOT EXISTS is a no-op on existing tables, so the column above only applies to fresh DBs.
+    const taskColumns = this.db.prepare<[], { name: string }>(
+      "PRAGMA table_info(tasks)"
+    ).all();
+    if (!taskColumns.some((col) => col.name === "reminder_time")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN reminder_time TEXT");
+    }
   }
 }
 

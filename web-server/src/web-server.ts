@@ -112,6 +112,20 @@ class WebServer {
       }
     );
 
+    // Get all tasks that have a reminder time set (across all boards)
+    this.server.get(
+      "/api/tasks/reminders",
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        try {
+          const reminders = this.kanbanDB.getTasksWithReminders();
+          return reply.code(200).send(reminders);
+        } catch (error) {
+          request.log.error(error);
+          return reply.code(500).send({ error: "Internal Server Error" });
+        }
+      }
+    );
+
     // Get the task full info and content
     this.server.get(
       "/api/tasks/:taskId",
@@ -135,34 +149,74 @@ class WebServer {
       }
     );
 
-    // Update a task's content
+    // Update a task's content (and optionally its reminder_time)
     this.server.put(
       "/api/tasks/:taskId",
       async (
         request: FastifyRequest<{
           Params: { taskId: string };
-          Body: { content: string };
+          Body: { content: string; reminder_time?: string | null };
         }>,
         reply: FastifyReply
       ) => {
         try {
           const { taskId } = request.params;
-          const { content } = request.body as { content: string };
-          
+          const body = request.body as { content: string; reminder_time?: string | null };
+          const { content } = body;
+          // Only pass reminder_time when the key is present (undefined => DB preserves existing)
+          const reminderTime =
+            body && Object.prototype.hasOwnProperty.call(body, "reminder_time")
+              ? body.reminder_time ?? null
+              : undefined;
+
           // Check if task exists
           const task = this.kanbanDB.getTaskById(taskId);
           if (!task) {
             return reply.code(404).send({ error: "Task not found" });
           }
-          
+
           // Update the task
-          const updatedTask = this.kanbanDB.updateTask(taskId, content);
-          
+          const updatedTask = this.kanbanDB.updateTask(taskId, content, reminderTime);
+
           // Return success response
-          return reply.code(200).send({ 
+          return reply.code(200).send({
             success: true,
             message: "Task updated successfully",
             task: updatedTask
+          });
+        } catch (error) {
+          request.log.error(error);
+          return reply.code(500).send({ error: "Internal Server Error" });
+        }
+      }
+    );
+
+    // Set or clear a task's reminder time
+    this.server.put(
+      "/api/tasks/:taskId/reminder",
+      async (
+        request: FastifyRequest<{
+          Params: { taskId: string };
+          Body: { reminderTime: string | null };
+        }>,
+        reply: FastifyReply
+      ) => {
+        try {
+          const { taskId } = request.params;
+          const { reminderTime } = request.body as { reminderTime: string | null };
+
+          // Check if task exists
+          const task = this.kanbanDB.getTaskById(taskId);
+          if (!task) {
+            return reply.code(404).send({ error: "Task not found" });
+          }
+
+          const updatedTask = this.kanbanDB.setTaskReminder(taskId, reminderTime);
+
+          return reply.code(200).send({
+            success: true,
+            message: reminderTime ? "Reminder set" : "Reminder cleared",
+            task: updatedTask,
           });
         } catch (error) {
           request.log.error(error);
