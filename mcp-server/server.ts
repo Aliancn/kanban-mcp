@@ -110,8 +110,15 @@ mcpServer.tool(
 
     let task;
 
+    // Normalize reminder_time: "null" or "" (from clients that serialize null as a string)
+    // means no reminder. Pass undefined so addTaskToColumn stores SQL NULL.
+    const normalizedReminder =
+      reminder_time && reminder_time !== "null" && reminder_time !== ""
+        ? reminder_time
+        : undefined;
+
     try {
-      task = kanbanDB.addTaskToColumn(board.landing_column_id, title, content, reminder_time);
+      task = kanbanDB.addTaskToColumn(board.landing_column_id, title, content, normalizedReminder);
     } catch (error) {
       if (error instanceof ColumnCapacityFullError) {
         return {
@@ -140,7 +147,7 @@ mcpServer.tool(
       content: [
         {
           type: "text",
-          text: `Added task "${title}" to "${column.name}" column in board "${board.name}":\n\n${content}${reminder_time ? `\n\nReminder: ${reminder_time} (${dayjs(reminder_time).fromNow()})` : ""}`,
+          text: `Added task "${title}" to "${column.name}" column in board "${board.name}":\n\n${content}${normalizedReminder ? `\n\nReminder: ${normalizedReminder} (${dayjs(normalizedReminder).fromNow()})` : ""}`,
         },
       ],
       taskInfo: {
@@ -263,7 +270,7 @@ mcpServer.tool(
 
 mcpServer.tool(
   "set-task-reminder",
-  "Set or clear a reminder time on a task. Pass reminderTime as an ISO 8601 string (e.g. 2026-08-15T09:00:00.000Z) to set a reminder, or null to clear it. Reminders survive task moves between columns.",
+  "Set or clear a reminder time on a task. Pass reminderTime as an ISO 8601 string (e.g. 2026-08-15T09:00:00.000Z) to set a reminder, or null (or the string \"null\" / empty string) to clear it. Reminders survive task moves between columns.",
   {
     taskId: z.string(),
     reminderTime: z.string().nullable(),
@@ -283,10 +290,19 @@ mcpServer.tool(
       };
     }
 
-    const updated = kanbanDB.setTaskReminder(taskId, reminderTime);
+    // Normalize: null, the literal string "null", or "" all mean "clear the reminder".
+    // This guards against MCP clients/harnesses that serialize JSON null as the string "null".
+    const isClearing =
+      reminderTime === null ||
+      reminderTime === undefined ||
+      reminderTime === "" ||
+      reminderTime === "null";
+    const normalizedReminder = isClearing ? null : (reminderTime as string);
 
-    const text = reminderTime
-      ? `Set reminder for task "${updated?.title}" to ${reminderTime} (${dayjs(reminderTime).fromNow()})`
+    const updated = kanbanDB.setTaskReminder(taskId, normalizedReminder);
+
+    const text = normalizedReminder
+      ? `Set reminder for task "${updated?.title}" to ${normalizedReminder} (${dayjs(normalizedReminder).fromNow()})`
       : `Cleared reminder for task "${updated?.title}"`;
 
     return {
