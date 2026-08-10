@@ -49,3 +49,6 @@ dist
 
 # Embedded DB:
 db2
+# local web-server runtime
+.web-server.pid
+.web-server.log
