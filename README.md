@@ -132,6 +132,16 @@ Open the browser at http://localhost:8221
   - Input: None
   - Return a list of all boards in the database with their names, creation times, and goals.
 
+- **web-ui-start**
+  - Start the kanban Web UI in the background (http://localhost:8221). Shares the same SQLite DB as the MCP server. No input required.
+  - If already running, returns the current URL.
+
+- **web-ui-stop**
+  - Stop the kanban Web UI if it is running. No input required. Safe to call when not running.
+
+- **web-ui-status**
+  - Check whether the Web UI is running. Returns running state, PID, and URL. No input required.
+
 ### Prompts
 
 - **create-kanban-based-project**

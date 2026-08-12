@@ -3,6 +3,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
+import { spawn } from "child_process";
+import net from "net";
+import path from "path";
+import fs from "fs";
 import {
   KanbanDB,
   ColumnWithTasks,
@@ -21,6 +25,89 @@ const mcpServer = new McpServer({
 const folderPath = process.env.MCP_KANBAN_DB_FOLDER_PATH ?? "./db";
 const db = createDBInstance(folderPath);
 const kanbanDB = new KanbanDB(db);
+
+// --- Web UI process management -------------------------------------------
+// Mirrors start.sh: same pidfile, same port, same entry point, same DB env.
+// This keeps MCP-spawned and start.sh-spawned web servers interchangeable.
+const WEB_UI_PORT = 8221;
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const WEB_UI_PIDFILE = path.join(REPO_ROOT, ".web-server.pid");
+const WEB_UI_LOGFILE = path.join(REPO_ROOT, ".web-server.log");
+const WEB_UI_ENTRY = path.join(REPO_ROOT, "web-server", "dist", "index.js");
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0); // signal 0 = existence check, no signal sent
+    return true;
+  } catch {
+    return false; // ESRCH (no such process) or EPERM (treat as not ours)
+  }
+}
+
+function readWebUiPid(): number | null {
+  try {
+    const raw = fs.readFileSync(WEB_UI_PIDFILE, "utf8").trim();
+    const pid = Number(raw);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearStalePidfile(): void {
+  try {
+    fs.unlinkSync(WEB_UI_PIDFILE);
+  } catch {
+    /* ignore */
+  }
+}
+
+function isPortListening(port: number, host = "localhost"): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    socket.setTimeout(800);
+    let settled = false;
+    const done = (result: boolean) => {
+      if (!settled) {
+        settled = true;
+        socket.destroy();
+        resolve(result);
+      }
+    };
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    socket.once("timeout", () => done(false));
+    socket.connect(port, host);
+  });
+}
+
+interface WebUiStatus {
+  running: boolean;
+  pid: number | null;
+  url: string;
+}
+
+async function getWebUiStatus(): Promise<WebUiStatus> {
+  const pid = readWebUiPid();
+  if (pid === null) {
+    return { running: false, pid: null, url: `http://localhost:${WEB_UI_PORT}` };
+  }
+  if (!isProcessAlive(pid)) {
+    clearStalePidfile();
+    return { running: false, pid: null, url: `http://localhost:${WEB_UI_PORT}` };
+  }
+  return { running: true, pid, url: `http://localhost:${WEB_UI_PORT}` };
+}
+
+async function waitForPort(port: number, retries: number, delayMs: number): Promise<boolean> {
+  for (let i = 0; i < retries; i++) {
+    if (await isPortListening(port)) return true;
+    await sleep(delayMs);
+  }
+  return false;
+}
 
 mcpServer.tool(
   "create-kanban-board",
@@ -347,6 +434,50 @@ mcpServer.tool(
 );
 
 mcpServer.tool(
+  "delete-board",
+  "Delete a kanban board and ALL of its columns and tasks. This is irreversible. Provide the board ID.",
+  {
+    boardId: z.string(),
+  },
+  async ({ boardId }) => {
+    const board = kanbanDB.getBoardById(boardId);
+
+    if (!board) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error: Could not find board with ID: ${boardId}`,
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    const changes = kanbanDB.deleteBoard(boardId);
+    if (changes) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Deleted board "${board.name}" (ID: ${boardId}) and all of its columns and tasks.`,
+          },
+        ],
+      };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Error: Could not delete board with ID: ${boardId}`,
+        },
+      ],
+      isError: true,
+    };
+  }
+);
+
+mcpServer.tool(
   "get-board-info",
   "Get the full info of a kanban board, including columns and tasks (without task content).",
   {
@@ -550,6 +681,124 @@ mcpServer.tool(
           type: "text",
           text: `Retrieved ${reminders.length} task${reminders.length === 1 ? "" : "s"} with reminders:\n\n${listString}`,
         },
+      ],
+    };
+  }
+);
+
+mcpServer.tool(
+  "web-ui-status",
+  "Check whether the kanban Web UI is running. Returns running state, PID, and URL. No input required.",
+  {},
+  async () => {
+    const status = await getWebUiStatus();
+    const text = status.running
+      ? `Web UI is running (pid ${status.pid}) at ${status.url}`
+      : `Web UI is not running. Use web-ui-start to launch it.`;
+    return {
+      content: [{ type: "text", text }],
+    };
+  }
+);
+
+mcpServer.tool(
+  "web-ui-start",
+  "Start the kanban Web UI in the background so the user can view boards in a browser at http://localhost:8221. No input required. If already running, returns the current URL. Shares the same SQLite DB as the MCP server.",
+  {},
+  async () => {
+    const before = await getWebUiStatus();
+    if (before.running) {
+      return {
+        content: [
+          { type: "text", text: `Web UI already running (pid ${before.pid}) at ${before.url}` },
+        ],
+      };
+    }
+
+    if (!fs.existsSync(WEB_UI_ENTRY)) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error: Web server entry not found at ${WEB_UI_ENTRY}. Run "npm run build --prefix web-server" first.`,
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    const logStream = fs.createWriteStream(WEB_UI_LOGFILE, { flags: "a" });
+    const child = spawn(process.execPath, [WEB_UI_ENTRY], {
+      detached: true,
+      stdio: ["ignore", logStream, logStream],
+      env: { ...process.env, MCP_KANBAN_DB_FOLDER_PATH: folderPath },
+    });
+    child.unref();
+    fs.writeFileSync(WEB_UI_PIDFILE, String(child.pid));
+
+    const up = await waitForPort(WEB_UI_PORT, 20, 250); // ~5s max
+    if (!up) {
+      clearStalePidfile();
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Error: Web UI failed to listen on port ${WEB_UI_PORT} within timeout. See ${WEB_UI_LOGFILE}.`,
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    return {
+      content: [
+        { type: "text", text: `Web UI started (pid ${child.pid}) at http://localhost:${WEB_UI_PORT}` },
+      ],
+    };
+  }
+);
+
+mcpServer.tool(
+  "web-ui-stop",
+  "Stop the kanban Web UI if it is running. No input required. Safe to call when not running.",
+  {},
+  async () => {
+    const before = await getWebUiStatus();
+    if (!before.running || before.pid === null) {
+      return {
+        content: [{ type: "text", text: `Web UI is not running.` }],
+      };
+    }
+
+    const pid = before.pid;
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // already gone
+    }
+
+    let exited = false;
+    for (let i = 0; i < 20; i++) {
+      if (!isProcessAlive(pid)) {
+        exited = true;
+        break;
+      }
+      await sleep(250);
+    }
+
+    if (!exited) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* ignore */
+      }
+    }
+
+    clearStalePidfile();
+
+    return {
+      content: [
+        { type: "text", text: exited ? `Web UI stopped (pid ${pid}).` : `Web UI force-stopped (pid ${pid}).` },
       ],
     };
   }
